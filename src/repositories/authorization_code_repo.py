@@ -49,6 +49,8 @@ class AuthorizationCodeRepository:
             await self.session.delete(auth_code)
             await self.session.commit()
             make_transient(auth_code)  # Detach the instance from the session
+            if auth_code.expires_at < datetime.now(timezone.utc):
+                return None
         return auth_code
 
     async def delete_expired_codes(self) -> None:

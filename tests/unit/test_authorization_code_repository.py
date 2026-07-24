@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -17,8 +17,8 @@ async def test_create_authorization_code():
 
     repo = AuthorizationCodeRepository(mock_db)
     code = "test_auth_code_xyz"
-    client_id = str(uuid.uuid4())
-    user_id = str(uuid.uuid4())
+    client_id = uuid.uuid4()
+    user_id = uuid.uuid4()
     code_challenge = "challenge_123"
     code_challenge_method = "S256"
     scope = "openid profile"
@@ -68,7 +68,7 @@ async def test_consume_code_exists():
         code_challenge_method="S256",
         scope="openid",
         redirect_uri="https://example.com/callback",
-        expires_at=datetime.now(timezone.utc),
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
     )
     mock_result.scalar_one_or_none.return_value = code_obj
     mock_db.execute = AsyncMock(return_value=mock_result)
@@ -80,6 +80,40 @@ async def test_consume_code_exists():
 
     # Assert
     assert result == code_obj
+    mock_db.execute.assert_called_once()
+    mock_db.delete.assert_called_once_with(code_obj)
+    mock_db.commit.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_consume_code_expired():
+    # Arrange
+    mock_db = AsyncMock()
+    mock_db.delete = AsyncMock()
+    mock_db.commit = AsyncMock()
+
+    mock_result = MagicMock()
+    code_obj = AuthorizationCode(
+        id=uuid.uuid4(),
+        code="expired_code",
+        client_id=uuid.uuid4(),
+        user_id=uuid.uuid4(),
+        code_challenge="challenge",
+        code_challenge_method="S256",
+        scope="openid",
+        redirect_uri="https://example.com/callback",
+        expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+    )
+    mock_result.scalar_one_or_none.return_value = code_obj
+    mock_db.execute = AsyncMock(return_value=mock_result)
+
+    repo = AuthorizationCodeRepository(mock_db)
+
+    # Act
+    result = await repo.consume_code("expired_code")
+
+    # Assert
+    assert result is None
     mock_db.execute.assert_called_once()
     mock_db.delete.assert_called_once_with(code_obj)
     mock_db.commit.assert_called_once()
