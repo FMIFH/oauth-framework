@@ -15,7 +15,7 @@ from src.core.security import hash_password
 from src.exceptions.invalid_scope_exception import InvalidScopeError
 from src.models.client import Client, ClientSecret
 from src.models.keys import SigningKey
-from src.models.token import AuthorizationCode
+from src.models.token import AuthorizationCode, RefreshToken
 from src.services.oauth_service import OAuthService, get_oauth_service
 
 
@@ -382,11 +382,13 @@ async def test_process_authorization_request_redirect_to_login(mock_client_repo,
 async def test_revoke_token_no_token(service):
     # Arrange
     mock_token_service = AsyncMock()
+    mock_client = MagicMock(spec=Client)
 
     # Act & Assert
     with pytest.raises(HTTPException) as exc_info:
         await service.revoke_token(
             token="",
+            client=mock_client,
             token_service=mock_token_service,
         )
     assert exc_info.value.status_code == 400
@@ -394,10 +396,8 @@ async def test_revoke_token_no_token(service):
 
 
 @pytest.mark.asyncio
-async def test_revoke_token_client_auth_failure(service):
+async def test_authenticate_client_credentials_failure(service):
     # Arrange
-    mock_token_service = AsyncMock()
-
     client_id = uuid.uuid4()
     # Mock authenticate_client to raise invalid_client HTTPException
     service.authenticate_client = AsyncMock(
@@ -406,9 +406,8 @@ async def test_revoke_token_client_auth_failure(service):
 
     # Act & Assert
     with pytest.raises(HTTPException) as exc_info:
-        await service.revoke_token(
-            token="ref_some_token",
-            token_service=mock_token_service,
+        await service._authenticate_client_credentials(
+            auth_header=None,
             client_id=str(client_id),
             client_secret="wrong_secret",
         )
@@ -425,7 +424,6 @@ async def test_revoke_token_success_refresh_token_hint(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Mock token record and service methods
     token_record = MagicMock()
@@ -439,9 +437,9 @@ async def test_revoke_token_success_refresh_token_hint(service):
     # Act
     result = await service.revoke_token(
         token="ref_valid_token",
+        client=mock_client,
         token_service=mock_token_service,
         token_type_hint="refresh_token",
-        client_id=str(client_id),
     )
 
     # Assert
@@ -460,7 +458,6 @@ async def test_revoke_token_success_no_hint(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Mock token record and service methods
     token_record = MagicMock()
@@ -474,8 +471,8 @@ async def test_revoke_token_success_no_hint(service):
     # Act
     result = await service.revoke_token(
         token="ref_valid_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -494,7 +491,6 @@ async def test_revoke_token_not_found_graceful(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     mock_token_service = AsyncMock()
     mock_token_service.get_refresh_token.return_value = None
@@ -502,8 +498,8 @@ async def test_revoke_token_not_found_graceful(service):
     # Act
     result = await service.revoke_token(
         token="ref_nonexistent_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -522,7 +518,6 @@ async def test_revoke_token_different_client_graceful(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Token belongs to another client
     token_record = MagicMock()
@@ -535,8 +530,8 @@ async def test_revoke_token_different_client_graceful(service):
     # Act
     result = await service.revoke_token(
         token="ref_other_client_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -555,7 +550,6 @@ async def test_revoke_token_different_client_refresh_token_hint_graceful(service
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Token belongs to another client
     token_record = MagicMock()
@@ -568,8 +562,8 @@ async def test_revoke_token_different_client_refresh_token_hint_graceful(service
     # Act
     result = await service.revoke_token(
         token="ref_other_client_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
         token_type_hint="refresh_token",
     )
 
@@ -589,7 +583,6 @@ async def test_revoke_token_access_token_hint_success(mock_redis, service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT access token matching the client ID
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -609,9 +602,9 @@ async def test_revoke_token_access_token_hint_success(mock_redis, service):
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
         token_type_hint="access_token",
-        client_id=str(client_id),
     )
 
     # Assert
@@ -633,7 +626,6 @@ async def test_revoke_token_access_token_no_hint_success(mock_redis, service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT access token matching the client ID
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -652,8 +644,8 @@ async def test_revoke_token_access_token_no_hint_success(mock_redis, service):
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -675,7 +667,6 @@ async def test_revoke_token_access_token_expired_no_blacklist(mock_redis, servic
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake expired JWT
     past_time = int(datetime.now(timezone.utc).timestamp()) - 100
@@ -694,8 +685,8 @@ async def test_revoke_token_access_token_expired_no_blacklist(mock_redis, servic
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -713,7 +704,6 @@ async def test_revoke_token_access_token_wrong_client_no_blacklist(mock_redis, s
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT belonging to another client
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -732,8 +722,8 @@ async def test_revoke_token_access_token_wrong_client_no_blacklist(mock_redis, s
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -1183,22 +1173,20 @@ async def test_decode_and_validate_jwt_failures(service):
 @pytest.mark.asyncio
 async def test_revoke_token_edge_cases(service):
     mock_token_srv = AsyncMock()
+    mock_client = Client(id=uuid.uuid4(), client_type="public")
     # unsupported hint
     with pytest.raises(HTTPException) as exc:
-        await service.revoke_token("token", mock_token_srv, token_type_hint="invalid_hint")
+        await service.revoke_token("token", mock_client, mock_token_srv, token_type_hint="invalid_hint")
     assert exc.value.status_code == 400
     assert exc.value.detail == "unsupported_token_type"
 
     # access token hint fallback to refresh token
-    mock_client = Client(id=uuid.uuid4(), client_type="public")
-    service.authenticate_client = AsyncMock(return_value=mock_client)
-
     with (
         patch.object(service, "_revoke_access_token", return_value=False) as mock_access,
         patch.object(service, "_revoke_refresh_token", return_value=True) as mock_refresh,
     ):
         res = await service.revoke_token(
-            "some-token", mock_token_srv, token_type_hint="access_token", client_id=str(mock_client.id)
+            "some-token", mock_client, mock_token_srv, token_type_hint="access_token"
         )
         assert res == {}
         mock_access.assert_called_once()
@@ -1609,3 +1597,6 @@ async def test_exchange_token_refresh_token_success(mock_client_repo, service):
         scope="read write",
         sub="user-abc",
     )
+
+
+@pytest.mark.asyncio

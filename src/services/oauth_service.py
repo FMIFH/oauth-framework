@@ -557,13 +557,13 @@ class OAuthService:
         if ttl > 0:
             await self.redis_pool.setex(f"token:blacklist:{jti}", ttl, "true")
 
-    async def _authenticate_client_for_revocation(
+    async def _authenticate_client_credentials(
         self,
         auth_header: str | None,
         client_id: str | None,
         client_secret: str | None,
     ) -> Client:
-        """Extract client credentials and authenticate the client for token revocation."""
+        """Extract client credentials and authenticate the client."""
         extracted_id, extracted_secret = self._extract_client_credentials(
             auth_header, client_id, client_secret
         )
@@ -584,7 +584,9 @@ class OAuthService:
         """Attempt to decode, validate, and blacklist an access token.
         Returns True if successful, False otherwise.
         """
-        payload = await self._decode_and_validate_jwt(token, client_id_str, key_service)
+        payload = await self._decode_and_validate_jwt(
+            token=token, client_id_str=client_id_str, key_service=key_service
+        )
         if payload:
             await self._blacklist_jwt(payload)
             return True
@@ -608,12 +610,10 @@ class OAuthService:
     async def revoke_token(
         self,
         token: str,
+        client: Client,
         token_service: TokenService,
         key_service: KeyService | None = None,
         token_type_hint: str | None = None,
-        auth_header: str | None = None,
-        client_id: str | None = None,
-        client_secret: str | None = None,
     ) -> dict:
         """Revoke a token (access or refresh) based on the provided token string."""
         if not token:
@@ -628,8 +628,6 @@ class OAuthService:
                 detail="unsupported_token_type",
             )
 
-        # Authenticate the client
-        client = await self._authenticate_client_for_revocation(auth_header, client_id, client_secret)
         client_id_str = str(client.id)
 
         # 1. If hint is "access_token", try access token first, then fallback to refresh token
