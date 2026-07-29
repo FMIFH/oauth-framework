@@ -15,7 +15,7 @@ from src.core.security import hash_password
 from src.exceptions.invalid_scope_exception import InvalidScopeError
 from src.models.client import Client, ClientSecret
 from src.models.keys import SigningKey
-from src.models.token import AuthorizationCode
+from src.models.token import AuthorizationCode, RefreshToken
 from src.services.oauth_service import OAuthService, get_oauth_service
 
 
@@ -318,6 +318,12 @@ async def test_exchange_token_auth_code_success(mock_client_repo, service):
     assert result["refresh_token"] == "refresh-token-123"
     assert result["expires_in"] == 3600
     assert result["scope"] == "openid"
+    mock_token_service.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=uuid.UUID(payload["user_id"]),
+        scope="openid",
+        sub=payload["user_id"],
+    )
 
 
 @pytest.mark.asyncio
@@ -376,11 +382,13 @@ async def test_process_authorization_request_redirect_to_login(mock_client_repo,
 async def test_revoke_token_no_token(service):
     # Arrange
     mock_token_service = AsyncMock()
+    mock_client = MagicMock(spec=Client)
 
     # Act & Assert
     with pytest.raises(HTTPException) as exc_info:
         await service.revoke_token(
             token="",
+            client=mock_client,
             token_service=mock_token_service,
         )
     assert exc_info.value.status_code == 400
@@ -388,10 +396,8 @@ async def test_revoke_token_no_token(service):
 
 
 @pytest.mark.asyncio
-async def test_revoke_token_client_auth_failure(service):
+async def test_authenticate_client_credentials_failure(service):
     # Arrange
-    mock_token_service = AsyncMock()
-
     client_id = uuid.uuid4()
     # Mock authenticate_client to raise invalid_client HTTPException
     service.authenticate_client = AsyncMock(
@@ -400,9 +406,8 @@ async def test_revoke_token_client_auth_failure(service):
 
     # Act & Assert
     with pytest.raises(HTTPException) as exc_info:
-        await service.revoke_token(
-            token="ref_some_token",
-            token_service=mock_token_service,
+        await service._authenticate_client_credentials(
+            auth_header=None,
             client_id=str(client_id),
             client_secret="wrong_secret",
         )
@@ -419,7 +424,6 @@ async def test_revoke_token_success_refresh_token_hint(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Mock token record and service methods
     token_record = MagicMock()
@@ -433,9 +437,9 @@ async def test_revoke_token_success_refresh_token_hint(service):
     # Act
     result = await service.revoke_token(
         token="ref_valid_token",
+        client=mock_client,
         token_service=mock_token_service,
         token_type_hint="refresh_token",
-        client_id=str(client_id),
     )
 
     # Assert
@@ -454,7 +458,6 @@ async def test_revoke_token_success_no_hint(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Mock token record and service methods
     token_record = MagicMock()
@@ -468,8 +471,8 @@ async def test_revoke_token_success_no_hint(service):
     # Act
     result = await service.revoke_token(
         token="ref_valid_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -488,7 +491,6 @@ async def test_revoke_token_not_found_graceful(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     mock_token_service = AsyncMock()
     mock_token_service.get_refresh_token.return_value = None
@@ -496,8 +498,8 @@ async def test_revoke_token_not_found_graceful(service):
     # Act
     result = await service.revoke_token(
         token="ref_nonexistent_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -516,7 +518,6 @@ async def test_revoke_token_different_client_graceful(service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Token belongs to another client
     token_record = MagicMock()
@@ -529,8 +530,8 @@ async def test_revoke_token_different_client_graceful(service):
     # Act
     result = await service.revoke_token(
         token="ref_other_client_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -549,7 +550,6 @@ async def test_revoke_token_different_client_refresh_token_hint_graceful(service
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Token belongs to another client
     token_record = MagicMock()
@@ -562,8 +562,8 @@ async def test_revoke_token_different_client_refresh_token_hint_graceful(service
     # Act
     result = await service.revoke_token(
         token="ref_other_client_token",
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
         token_type_hint="refresh_token",
     )
 
@@ -583,7 +583,6 @@ async def test_revoke_token_access_token_hint_success(mock_redis, service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT access token matching the client ID
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -603,9 +602,9 @@ async def test_revoke_token_access_token_hint_success(mock_redis, service):
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
         token_type_hint="access_token",
-        client_id=str(client_id),
     )
 
     # Assert
@@ -627,7 +626,6 @@ async def test_revoke_token_access_token_no_hint_success(mock_redis, service):
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT access token matching the client ID
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -646,8 +644,8 @@ async def test_revoke_token_access_token_no_hint_success(mock_redis, service):
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -669,7 +667,6 @@ async def test_revoke_token_access_token_expired_no_blacklist(mock_redis, servic
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake expired JWT
     past_time = int(datetime.now(timezone.utc).timestamp()) - 100
@@ -688,8 +685,8 @@ async def test_revoke_token_access_token_expired_no_blacklist(mock_redis, servic
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -707,7 +704,6 @@ async def test_revoke_token_access_token_wrong_client_no_blacklist(mock_redis, s
         client_name="Test Client",
         client_type="public",
     )
-    service.authenticate_client = AsyncMock(return_value=mock_client)
 
     # Generate a fake JWT belonging to another client
     future_time = int(datetime.now(timezone.utc).timestamp()) + 100
@@ -726,8 +722,8 @@ async def test_revoke_token_access_token_wrong_client_no_blacklist(mock_redis, s
     # Act
     result = await service.revoke_token(
         token=access_token,
+        client=mock_client,
         token_service=mock_token_service,
-        client_id=str(client_id),
     )
 
     # Assert
@@ -1177,22 +1173,20 @@ async def test_decode_and_validate_jwt_failures(service):
 @pytest.mark.asyncio
 async def test_revoke_token_edge_cases(service):
     mock_token_srv = AsyncMock()
+    mock_client = Client(id=uuid.uuid4(), client_type="public")
     # unsupported hint
     with pytest.raises(HTTPException) as exc:
-        await service.revoke_token("token", mock_token_srv, token_type_hint="invalid_hint")
+        await service.revoke_token("token", mock_client, mock_token_srv, token_type_hint="invalid_hint")
     assert exc.value.status_code == 400
     assert exc.value.detail == "unsupported_token_type"
 
     # access token hint fallback to refresh token
-    mock_client = Client(id=uuid.uuid4(), client_type="public")
-    service.authenticate_client = AsyncMock(return_value=mock_client)
-
     with (
         patch.object(service, "_revoke_access_token", return_value=False) as mock_access,
         patch.object(service, "_revoke_refresh_token", return_value=True) as mock_refresh,
     ):
         res = await service.revoke_token(
-            "some-token", mock_token_srv, token_type_hint="access_token", client_id=str(mock_client.id)
+            "some-token", mock_client, mock_token_srv, token_type_hint="access_token"
         )
         assert res == {}
         mock_access.assert_called_once()
@@ -1343,6 +1337,8 @@ async def test_process_refresh_token_grant_success(service):
     mock_token_record.is_revoked = False
     mock_token_record.parent_family_id = uuid.uuid4()
     mock_token_record.id = uuid.uuid4()
+    mock_token_record.scope = "read write"
+    mock_token_record.sub = "user-123"
 
     mock_token_srv = AsyncMock()
     mock_token_srv.get_refresh_token.return_value = mock_token_record
@@ -1358,6 +1354,13 @@ async def test_process_refresh_token_grant_success(service):
     assert res["expires_in"] == 3600
     assert res["scope"] == "read"
     mock_token_srv.revoke_refresh_token.assert_called_once_with(mock_token_record.id)
+    mock_token_srv.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=mock_token_record.user_id,
+        parent_family_id=mock_token_record.parent_family_id,
+        scope="read write",
+        sub="user-123",
+    )
 
 
 @pytest.mark.asyncio
@@ -1567,6 +1570,8 @@ async def test_exchange_token_refresh_token_success(mock_client_repo, service):
     mock_token_record.is_revoked = False
     mock_token_record.parent_family_id = uuid.uuid4()
     mock_token_record.id = uuid.uuid4()
+    mock_token_record.scope = "read write"
+    mock_token_record.sub = "user-abc"
 
     mock_token_srv = AsyncMock()
     mock_token_srv.get_refresh_token.return_value = mock_token_record
@@ -1585,3 +1590,746 @@ async def test_exchange_token_refresh_token_success(mock_client_repo, service):
     # Assert
     assert res["access_token"] == "new-access"
     assert res["refresh_token"] == "new-refresh"
+    mock_token_srv.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=mock_token_record.user_id,
+        parent_family_id=mock_token_record.parent_family_id,
+        scope="read write",
+        sub="user-abc",
+    )
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_active_jwt(mock_redis, service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_active",
+        "exp": future_time,
+        "client_id": str(client_id),
+        "scope": "read write",
+        "sub": "user-123",
+        "aud": str(client_id),
+        "iss": "https://issuer.com",
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None  # Not blacklisted
+
+    # Act
+    res = await service.introspect_token(
+        token="valid-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["scope"] == "read write"
+    assert res["sub"] == "user-123"
+    assert res["token_type"] == "Bearer"
+    service._decode_and_validate_jwt.assert_called_once_with(
+        token="valid-jwt", client_id_str=None, key_service=mock_key_service, verify_aud=False
+    )
+    mock_redis.get.assert_called_once_with("token:blacklist:jti_jwt_active")
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_blacklisted_jwt(mock_redis, service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_blacklisted",
+        "exp": future_time,
+        "client_id": str(client_id),
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = b"true"  # Blacklisted
+
+    # Act
+    res = await service.introspect_token(
+        token="blacklisted-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_expired_invalid_jwt(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)  # decoding failed / expired
+
+    # Act
+    res = await service.introspect_token(
+        token="invalid-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_active_refresh_token(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    token_record = MagicMock()
+    token_record.client_id = client_id
+    token_record.user_id = uuid.uuid4()
+    token_record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+    token_record.is_revoked = False
+    token_record.sub = "user-abc"
+    token_record.scope = "openid profile"
+
+    mock_token_service.get_refresh_token.return_value = token_record
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="valid-refresh",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["sub"] == "user-abc"
+    assert res["scope"] == "openid profile"
+    assert res["token_type"] == "refresh_token"
+    mock_token_service.get_refresh_token.assert_called_once_with("valid-refresh")
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_revoked_refresh_token(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    token_record = MagicMock()
+    token_record.client_id = client_id
+    token_record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+    token_record.is_revoked = True
+
+    mock_token_service.get_refresh_token.return_value = token_record
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="revoked-refresh",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_expired_refresh_token(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    token_record = MagicMock()
+    token_record.client_id = client_id
+    token_record.expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    token_record.is_revoked = False
+
+    mock_token_service.get_refresh_token.return_value = token_record
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="expired-refresh",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_wrong_client_refresh_token(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    other_client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    token_record = MagicMock()
+    token_record.client_id = other_client_id
+    token_record.expires_at = datetime.now(timezone.utc) + timedelta(days=1)
+    token_record.is_revoked = False
+
+    mock_token_service.get_refresh_token.return_value = token_record
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="wrong-client-refresh",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_hint_ordering_access_token_hint(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # We mock _introspect_jwt and _introspect_refresh_token
+    # to see which is called and in which order.
+    with (
+        patch.object(service, "_introspect_jwt", return_value={"active": True}) as mock_jwt,
+        patch.object(service, "_introspect_refresh_token", return_value=None) as mock_refresh,
+    ):
+        res = await service.introspect_token(
+            token="token",
+            token_type_hint="access_token",
+            requesting_client=mock_client,
+            token_service=mock_token_service,
+            key_service=mock_key_service,
+        )
+        assert res == {"active": True}
+        mock_jwt.assert_called_once()
+        mock_refresh.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_hint_ordering_refresh_token_hint(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    with (
+        patch.object(service, "_introspect_refresh_token", return_value={"active": True}) as mock_refresh,
+        patch.object(service, "_introspect_jwt", return_value=None) as mock_jwt,
+    ):
+        res = await service.introspect_token(
+            token="token",
+            token_type_hint="refresh_token",
+            requesting_client=mock_client,
+            token_service=mock_token_service,
+            key_service=mock_key_service,
+        )
+        assert res == {"active": True}
+        mock_refresh.assert_called_once()
+        mock_jwt.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_no_token(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # Act
+    res = await service.introspect_token(
+        token="",
+        token_type_hint=None,
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_invalid_type_hint(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # Act
+    res = await service.introspect_token(
+        token="some-token",
+        token_type_hint="invalid_hint",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_jwt_missing_jti(mock_redis, service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # Payload without "jti"
+    payload = {
+        "client_id": str(client_id),
+        "exp": int(datetime.now(timezone.utc).timestamp()) + 100,
+    }
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+
+    # Act
+    res = await service.introspect_token(
+        token="jwt-without-jti",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res.get("jti") is None
+    mock_redis.get.assert_not_called()
+
+
+def test_build_introspection_response_invalid_token_type(service):
+    # Act
+    res = service._build_introspection_response("invalid_type", {})
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_refresh_naive_expiry(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # RefreshToken with naive expires_at (no timezone info)
+    token_record = RefreshToken(
+        client_id=client_id,
+        user_id=uuid.uuid4(),
+        expires_at=datetime.now() + timedelta(days=1),  # naive
+        is_revoked=False,
+    )
+
+    mock_token_service.get_refresh_token.return_value = token_record
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="naive-expiry-refresh",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["token_type"] == "refresh_token"
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_access_hint_fallback_to_refresh_success(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    token_record = RefreshToken(
+        client_id=client_id,
+        user_id=uuid.uuid4(),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        is_revoked=False,
+    )
+    mock_token_service.get_refresh_token.return_value = token_record
+
+    # Mock JWT decode to fail (returning None)
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    # Act
+    res = await service.introspect_token(
+        token="some-token",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["token_type"] == "refresh_token"
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_refresh_hint_fallback_to_jwt_success(mock_redis, service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # Mock Refresh Token service to return None (not found in DB)
+    mock_token_service.get_refresh_token.return_value = None
+
+    # Mock JWT decode to succeed with valid payload
+    payload = {
+        "jti": "jti_jwt",
+        "exp": int(datetime.now(timezone.utc).timestamp()) + 100,
+        "client_id": str(client_id),
+    }
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-token",
+        token_type_hint="refresh_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["token_type"] == "Bearer"
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_no_hint_success(mock_redis, service):
+    # Arrange
+    client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    # Mock JWT decode to fail (return None) so it falls back to refresh token
+    service._decode_and_validate_jwt = AsyncMock(return_value=None)
+
+    token_record = RefreshToken(
+        client_id=client_id,
+        user_id=uuid.uuid4(),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        is_revoked=False,
+        scope="openid",
+    )
+    mock_token_service.get_refresh_token.return_value = token_record
+
+    # Act
+    res = await service.introspect_token(
+        token="valid-refresh",
+        token_type_hint=None,
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(client_id)
+    assert res["token_type"] == "refresh_token"
+    assert res["scope"] == "openid"
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_wrong_client(service):
+    # Arrange
+    client_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_client = Client(id=client_id, client_type="public")
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_wrong_client",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),  # mismatch!
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+
+    # Act
+    res = await service.introspect_token(
+        token="wrong-client-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_resource_server_match_id(mock_redis, service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_rs_id",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),
+        "aud": str(rs_id),
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(wrong_client_id)
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_resource_server_match_name(mock_redis, service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_rs_name",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),
+        "aud": "Resource Server A",
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_resource_server_match_list_aud(mock_redis, service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_rs_list",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),
+        "aud": ["Some other client", "Resource Server A"],
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_resource_server_no_aud(mock_redis, service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_rs_no_aud",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_introspect_jwt_resource_server_mismatch_aud(mock_redis, service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_key_service = AsyncMock()
+    mock_token_service = AsyncMock()
+
+    future_time = int(datetime.now(timezone.utc).timestamp()) + 100
+    payload = {
+        "jti": "jti_jwt_rs_mismatch",
+        "exp": future_time,
+        "client_id": str(wrong_client_id),
+        "aud": "Resource Server B",
+    }
+
+    service._decode_and_validate_jwt = AsyncMock(return_value=payload)
+    mock_redis.get.return_value = None
+
+    # Act
+    res = await service.introspect_token(
+        token="some-jwt",
+        token_type_hint="access_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=mock_key_service,
+    )
+
+    # Assert
+    assert res == {"active": False}
+
+
+@pytest.mark.asyncio
+async def test_introspect_refresh_token_resource_server_success(service):
+    # Arrange
+    rs_id = uuid.uuid4()
+    wrong_client_id = uuid.uuid4()
+    mock_rs_client = Client(
+        id=rs_id, client_name="Resource Server A", client_type="confidential", is_resource_server=True
+    )
+    mock_token_service = AsyncMock()
+
+    future_time = datetime.now(timezone.utc) + timedelta(seconds=100)
+    token_record = RefreshToken(
+        id=uuid.uuid4(),
+        token="valid-refresh-token",
+        client_id=wrong_client_id,
+        user_id=uuid.uuid4(),
+        parent_family_id=uuid.uuid4(),
+        is_revoked=False,
+        expires_at=future_time,
+        scope="openid",
+        sub="user-123",
+    )
+
+    mock_token_service.get_refresh_token.return_value = token_record
+
+    # Act
+    res = await service.introspect_token(
+        token="valid-refresh-token",
+        token_type_hint="refresh_token",
+        requesting_client=mock_rs_client,
+        token_service=mock_token_service,
+        key_service=AsyncMock(),
+    )
+
+    # Assert
+    assert res["active"] is True
+    assert res["client_id"] == str(wrong_client_id)

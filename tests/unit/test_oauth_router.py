@@ -392,6 +392,8 @@ async def test_token_unsupported_grant(client, mock_oauth_service):
 @pytest.mark.asyncio
 async def test_revoke_token_form_auth_success(client, mock_oauth_service):
     # Arrange
+    mock_client = MagicMock()
+    mock_oauth_service._authenticate_client_credentials = AsyncMock(return_value=mock_client)
     mock_oauth_service.revoke_token = AsyncMock(return_value={})
 
     form_data = {
@@ -408,13 +410,16 @@ async def test_revoke_token_form_auth_success(client, mock_oauth_service):
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {}
 
+    mock_oauth_service._authenticate_client_credentials.assert_called_once_with(
+        auth_header=None,
+        client_id="test-client-id",
+        client_secret="test-client-secret",
+    )
     mock_oauth_service.revoke_token.assert_called_once()
     kwargs = mock_oauth_service.revoke_token.call_args[1]
     assert kwargs["token"] == "ref_valid_token"
     assert kwargs["token_type_hint"] == "refresh_token"
-    assert kwargs["auth_header"] is None
-    assert kwargs["client_id"] == "test-client-id"
-    assert kwargs["client_secret"] == "test-client-secret"
+    assert kwargs["client"] == mock_client
     assert kwargs["token_service"] is not None
     assert kwargs["key_service"] is not None
 
@@ -423,6 +428,8 @@ async def test_revoke_token_form_auth_success(client, mock_oauth_service):
 async def test_revoke_token_basic_auth_success(client, mock_oauth_service):
 
     # Arrange
+    mock_client = MagicMock()
+    mock_oauth_service._authenticate_client_credentials = AsyncMock(return_value=mock_client)
     mock_oauth_service.revoke_token = AsyncMock(return_value={})
 
     form_data = {
@@ -441,13 +448,16 @@ async def test_revoke_token_basic_auth_success(client, mock_oauth_service):
     assert response.status_code == status.HTTP_200_OK
     assert response.json() == {}
 
+    mock_oauth_service._authenticate_client_credentials.assert_called_once_with(
+        auth_header=f"Basic {b64_auth}",
+        client_id=None,
+        client_secret=None,
+    )
     mock_oauth_service.revoke_token.assert_called_once()
     kwargs = mock_oauth_service.revoke_token.call_args[1]
     assert kwargs["token"] == "ref_valid_token"
     assert kwargs["token_type_hint"] == "refresh_token"
-    assert kwargs["auth_header"] == f"Basic {b64_auth}"
-    assert kwargs["client_id"] is None
-    assert kwargs["client_secret"] is None
+    assert kwargs["client"] == mock_client
     assert kwargs["token_service"] is not None
     assert kwargs["key_service"] is not None
 
@@ -455,7 +465,7 @@ async def test_revoke_token_basic_auth_success(client, mock_oauth_service):
 @pytest.mark.asyncio
 async def test_revoke_token_invalid_client_error(client, mock_oauth_service):
     # Arrange
-    mock_oauth_service.revoke_token = AsyncMock(
+    mock_oauth_service._authenticate_client_credentials = AsyncMock(
         side_effect=HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_client")
     )
 
@@ -486,3 +496,55 @@ def test_jwks_endpoint(client):
         assert response.status_code == status.HTTP_200_OK
         assert response.json() == {"keys": []}
         mock_jwks.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_success(client, mock_oauth_service):
+    # Arrange
+    mock_client = MagicMock()
+    mock_oauth_service._authenticate_client_credentials = AsyncMock(return_value=mock_client)
+    mock_oauth_service.introspect_token = AsyncMock(return_value={"active": True, "scope": "openid"})
+
+    form_data = {
+        "token": "some-access-token",
+        "client_id": "test-client-id",
+        "client_secret": "test-client-secret",
+        "token_type_hint": "access_token",
+    }
+
+    # Act
+    response = client.post("/oauth/introspect", data=form_data)
+
+    # Assert
+    assert response.status_code == status.HTTP_200_OK
+    assert response.json() == {"active": True, "scope": "openid"}
+
+    mock_oauth_service._authenticate_client_credentials.assert_called_once()
+    mock_oauth_service.introspect_token.assert_called_once()
+    kwargs = mock_oauth_service.introspect_token.call_args[1]
+    assert kwargs["token"] == "some-access-token"
+    assert kwargs["token_type_hint"] == "access_token"
+    assert kwargs["requesting_client"] == mock_client
+    assert kwargs["token_service"] is not None
+    assert kwargs["key_service"] is not None
+
+
+@pytest.mark.asyncio
+async def test_introspect_token_invalid_client(client, mock_oauth_service):
+    # Arrange
+    mock_oauth_service._authenticate_client_credentials = AsyncMock(
+        side_effect=HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid_client")
+    )
+
+    form_data = {
+        "token": "some-access-token",
+        "client_id": "test-client-id",
+        "client_secret": "wrong-secret",
+    }
+
+    # Act
+    response = client.post("/oauth/introspect", data=form_data)
+
+    # Assert
+    assert response.status_code == status.HTTP_401_UNAUTHORIZED
+    assert response.json()["detail"] == "invalid_client"

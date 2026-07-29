@@ -129,9 +129,11 @@ async def test_generate_refresh_token(mock_token_repo, token_service):
     # Arrange
     client_id = uuid.uuid4()
     user_id = uuid.uuid4()
+    scope = "openid email"
+    sub = str(user_id)
 
     # Act
-    token_str = await token_service.generate_refresh_token(client_id, user_id)
+    token_str = await token_service.generate_refresh_token(client_id, user_id, scope=scope, sub=sub)
 
     # Assert
     assert token_str.startswith("ref_")
@@ -141,6 +143,8 @@ async def test_generate_refresh_token(mock_token_repo, token_service):
     assert kwargs["token"] == token_str
     assert kwargs["client_id"] == client_id
     assert kwargs["user_id"] == user_id
+    assert kwargs["scope"] == scope
+    assert kwargs["sub"] == sub
     assert isinstance(kwargs["parent_family_id"], uuid.UUID)
     assert isinstance(kwargs["expires_at"], datetime)
 

@@ -5,6 +5,7 @@ import secrets
 import urllib.parse
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -16,6 +17,7 @@ from src.core.redis import get_redis
 from src.core.security import verify_password
 from src.exceptions.invalid_scope_exception import InvalidScopeError
 from src.models.client import Client
+from src.models.token import RefreshToken
 from src.repositories.authorization_code_repo import AuthorizationCodeRepository, get_authorization_code_repo
 from src.repositories.client_repo import ClientRepository, get_client_repository
 from src.services.key_service import KeyService
@@ -350,6 +352,8 @@ class OAuthService:
         refresh_token_str = await token_service.generate_refresh_token(
             client_id=client.id,
             user_id=user_uuid,
+            scope=scope_str,
+            sub=user_id,
         )
 
         return {
@@ -392,7 +396,7 @@ class OAuthService:
     async def _process_refresh_token_grant(
         self,
         client: Client,
-        token_service,
+        token_service: TokenService,
         refresh_token: str | None,
         scope: str | None,
     ) -> dict:
@@ -450,6 +454,8 @@ class OAuthService:
             client_id=client.id,
             user_id=token_record.user_id,
             parent_family_id=token_record.parent_family_id,
+            scope=token_record.scope,
+            sub=token_record.sub,
         )
 
         return {
@@ -508,14 +514,16 @@ class OAuthService:
             )
 
     async def _decode_and_validate_jwt(
-        self, token: str, client_id_str: str, key_service: KeyService | None = None
+        self,
+        token: str,
+        client_id_str: str | None = None,
+        key_service: KeyService | None = None,
+        verify_aud: bool = True,
     ) -> dict | None:
-        """Decode a JWT, verify its signature with the corresponding public key,
-        and validate it belongs to the client."""
+        """Decode a JWT, verify its signature, and optionally validate client audience."""
         if not key_service:
             return None
         try:
-            # 1. Parse unverified header to extract the key ID (kid)
             unverified_header = jwt.get_unverified_header(token)
             kid = unverified_header.get("kid")
             if not kid:
@@ -525,20 +533,17 @@ class OAuthService:
             if not signing_key:
                 return None
 
-            # 2. Verify the signature, audience, and expiration
-            # PyJWT automatically validates audience, expiration, and signature.
             payload = jwt.decode(
                 token,
                 key=signing_key.public_key_pem,
                 algorithms=[signing_key.algorithm],
-                audience=client_id_str,
+                audience=client_id_str if verify_aud else None,
+                options={"verify_aud": verify_aud},
             )
             return payload
         except jwt.ExpiredSignatureError:
-            # Token is already expired, so we don't need to blacklist it.
             pass
         except Exception:
-            # Any other verification failure (e.g., invalid signature, malformed token)
             pass
         return None
 
@@ -553,13 +558,13 @@ class OAuthService:
         if ttl > 0:
             await self.redis_pool.setex(f"token:blacklist:{jti}", ttl, "true")
 
-    async def _authenticate_client_for_revocation(
+    async def _authenticate_client_credentials(
         self,
         auth_header: str | None,
         client_id: str | None,
         client_secret: str | None,
     ) -> Client:
-        """Extract client credentials and authenticate the client for token revocation."""
+        """Extract client credentials and authenticate the client."""
         extracted_id, extracted_secret = self._extract_client_credentials(
             auth_header, client_id, client_secret
         )
@@ -580,7 +585,9 @@ class OAuthService:
         """Attempt to decode, validate, and blacklist an access token.
         Returns True if successful, False otherwise.
         """
-        payload = await self._decode_and_validate_jwt(token, client_id_str, key_service)
+        payload = await self._decode_and_validate_jwt(
+            token=token, client_id_str=client_id_str, key_service=key_service
+        )
         if payload:
             await self._blacklist_jwt(payload)
             return True
@@ -604,12 +611,10 @@ class OAuthService:
     async def revoke_token(
         self,
         token: str,
+        client: Client,
         token_service: TokenService,
         key_service: KeyService | None = None,
         token_type_hint: str | None = None,
-        auth_header: str | None = None,
-        client_id: str | None = None,
-        client_secret: str | None = None,
     ) -> dict:
         """Revoke a token (access or refresh) based on the provided token string."""
         if not token:
@@ -624,8 +629,6 @@ class OAuthService:
                 detail="unsupported_token_type",
             )
 
-        # Authenticate the client
-        client = await self._authenticate_client_for_revocation(auth_header, client_id, client_secret)
         client_id_str = str(client.id)
 
         # 1. If hint is "access_token", try access token first, then fallback to refresh token
@@ -649,6 +652,154 @@ class OAuthService:
 
         # RFC 7009: Return empty dictionary to signal success without disclosing existence
         return {}
+
+    async def introspect_token(
+        self,
+        token: str,
+        token_type_hint: str | None,
+        requesting_client: Client,
+        token_service: TokenService,
+        key_service: KeyService,
+    ) -> dict[str, Any]:
+        _unactive_response = {"active": False}
+        """Introspect a token (access or refresh) and return its active status and metadata."""
+        if not token or token_type_hint not in (None, "access_token", "refresh_token"):
+            return _unactive_response
+
+        # 1. Access token first
+        if token_type_hint == "access_token":
+            res = await self._introspect_jwt(token, requesting_client, key_service)
+            if res:
+                return res
+            else:
+                res = await self._introspect_refresh_token(token, requesting_client, token_service)
+            return res if res else _unactive_response
+
+        # 2. Refresh token first
+        elif token_type_hint == "refresh_token":
+            res = await self._introspect_refresh_token(token, requesting_client, token_service)
+            if res:
+                return res
+            else:
+                res = await self._introspect_jwt(token, requesting_client, key_service)
+            return res if res else _unactive_response
+
+        # 3. No hint
+        else:
+            res = await self._introspect_jwt(token, requesting_client, key_service)
+            if not res:
+                res = await self._introspect_refresh_token(token, requesting_client, token_service)
+            return res if res else _unactive_response
+
+    def _build_introspection_response(
+        self,
+        token_type: str,
+        payload_or_record: dict[str, Any] | RefreshToken,
+    ) -> dict[str, Any]:
+        """Build the RFC 7662 introspection response."""
+        if token_type == "Bearer" and isinstance(payload_or_record, dict):
+            payload = payload_or_record
+            aud_claim = payload.get("aud")
+            fallback_client_id = aud_claim[0] if isinstance(aud_claim, list) and aud_claim else aud_claim
+            response = {
+                "active": True,
+                "client_id": payload.get("client_id") or fallback_client_id,
+                "exp": payload.get("exp"),
+                "iat": payload.get("iat"),
+                "nbf": payload.get("nbf"),
+                "sub": payload.get("sub"),
+                "aud": payload.get("aud"),
+                "iss": payload.get("iss"),
+                "jti": payload.get("jti"),
+                "scope": payload.get("scope"),
+                "token_type": "Bearer",
+            }
+            return {k: v for k, v in response.items() if v is not None}
+        elif token_type == "refresh_token" and not isinstance(payload_or_record, dict):
+            record = payload_or_record
+            expires_at = record.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            response = {
+                "active": True,
+                "client_id": str(record.client_id),
+                "exp": int(expires_at.timestamp()),
+                "sub": record.sub or str(record.user_id),
+                "token_type": "refresh_token",
+            }
+            if record.scope:
+                response["scope"] = record.scope
+            return response
+        return {"active": False}
+
+    async def _introspect_jwt(
+        self,
+        token: str,
+        requesting_client: Client,
+        key_service: KeyService,
+    ) -> dict[str, Any] | None:
+        """Introspect a JWT access token."""
+        payload = await self._decode_and_validate_jwt(
+            token=token, client_id_str=None, key_service=key_service, verify_aud=False
+        )
+        if payload:
+            token_client_id = payload.get("client_id") or payload.get("aud")
+
+            is_authorized = False
+            if token_client_id == str(requesting_client.id):
+                is_authorized = True
+            elif requesting_client.is_resource_server:
+                # RFC 7662: "A resource server may introspect any token that has been presented to it."
+                # Verify that the Resource Server's identifier matches or is part of the audience list.
+                aud = payload.get("aud")
+                if aud:
+                    if isinstance(aud, list):
+                        is_authorized = (
+                            str(requesting_client.id) in aud or requesting_client.client_name in aud
+                        )
+                    else:
+                        is_authorized = (
+                            aud == str(requesting_client.id) or aud == requesting_client.client_name
+                        )
+                else:
+                    is_authorized = True
+
+            if not is_authorized:
+                # Token does not belong to the requesting client
+                # and client is not an authorized Resource Server
+                return None
+
+            jti = payload.get("jti")
+            if jti:
+                blacklisted = await self.redis_pool.get(f"token:blacklist:{jti}")
+                if blacklisted:
+                    return None
+            return self._build_introspection_response("Bearer", payload)
+        return None
+
+    async def _introspect_refresh_token(
+        self,
+        token: str,
+        requesting_client: Client,
+        token_service: TokenService,
+    ) -> dict[str, Any] | None:
+        """Introspect a refresh token."""
+        token_record = await token_service.get_refresh_token(token)
+        if token_record:
+            now = datetime.now(timezone.utc)
+            expires_at = token_record.expires_at
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+
+            is_authorized = False
+            if token_record.client_id == requesting_client.id:
+                is_authorized = True
+            elif requesting_client.is_resource_server:
+                is_authorized = True
+
+            if not token_record.is_revoked and expires_at > now and is_authorized:
+                return self._build_introspection_response("refresh_token", token_record)
+        return None
 
 
 async def get_oauth_service(

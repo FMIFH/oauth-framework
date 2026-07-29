@@ -26,6 +26,7 @@ async def register_client(
     grant_types: list[str],
     scopes: list[str],
     secret: str | None = None,
+    is_resource_server: bool = False,
 ):
     sessionmaker = get_sessionmaker()
 
@@ -39,6 +40,7 @@ async def register_client(
             redirect_uris=redirect_uris,
             grant_types=grant_types,
             scope=scopes,
+            is_resource_server=is_resource_server,
         )
 
         plain_secret = None
@@ -110,6 +112,11 @@ def main():
         help="Specify custom client secret (confidential clients only)",
     )
 
+    parser.add_argument(
+        "--is-resource-server",
+        action="store_true",
+        help="Indicate if the client is a resource server",
+    )
     args = parser.parse_args()
 
     # Parse comma-separated strings into lists
@@ -126,6 +133,7 @@ def main():
                 grant_types=grant_types_list,
                 scopes=scopes_list,
                 secret=args.secret,
+                is_resource_server=args.is_resource_server,
             )
         except Exception as e:
             print(f"[-] Error: {e}", file=sys.stderr)

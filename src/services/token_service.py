@@ -64,6 +64,8 @@ class TokenService:
         client_id: uuid.UUID,
         user_id: uuid.UUID,
         parent_family_id: uuid.UUID | None = None,
+        scope: str | None = None,
+        sub: str | None = None,
     ) -> str:
         """Generate and persist an opaque refresh token."""
         token_str = "ref_" + secrets.token_urlsafe(32)
@@ -76,6 +78,8 @@ class TokenService:
             user_id=user_id,
             parent_family_id=family_id,
             expires_at=expires_at,
+            scope=scope,
+            sub=sub,
         )
         return token_str
 

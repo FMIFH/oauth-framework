@@ -22,6 +22,8 @@ async def test_create_refresh_token():
     user_id = uuid.uuid4()
     parent_family_id = uuid.uuid4()
     expires_at = datetime.now(timezone.utc)
+    scope = "read write"
+    sub = str(user_id)
 
     # Act
     db_token = await repo.create_refresh_token(
@@ -30,6 +32,8 @@ async def test_create_refresh_token():
         user_id=user_id,
         parent_family_id=parent_family_id,
         expires_at=expires_at,
+        scope=scope,
+        sub=sub,
     )
 
     # Assert
@@ -39,6 +43,8 @@ async def test_create_refresh_token():
     assert db_token.parent_family_id == parent_family_id
     assert db_token.expires_at == expires_at
     assert db_token.is_revoked is False
+    assert db_token.scope == scope
+    assert db_token.sub == sub
 
     mock_db.add.assert_called_once_with(db_token)
     mock_db.commit.assert_called_once()

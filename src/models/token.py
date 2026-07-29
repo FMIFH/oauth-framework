@@ -17,6 +17,8 @@ class RefreshToken(Base):
     parent_family_id: Mapped[uuid.UUID] = mapped_column(nullable=False, index=True)  # Tracks token family
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    scope: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    sub: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class AuthorizationCode(Base):

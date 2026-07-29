@@ -20,6 +20,8 @@ class TokenRepository:
         user_id: uuid.UUID,
         parent_family_id: uuid.UUID,
         expires_at: datetime,
+        scope: str | None = None,
+        sub: str | None = None,
     ) -> RefreshToken:
         """Create a new refresh token in the database."""
         db_token = RefreshToken(
@@ -29,6 +31,8 @@ class TokenRepository:
             parent_family_id=parent_family_id,
             is_revoked=False,
             expires_at=expires_at,
+            scope=scope,
+            sub=sub,
         )
         self.db.add(db_token)
         await self.db.commit()

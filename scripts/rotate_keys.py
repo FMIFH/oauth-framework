@@ -25,10 +25,7 @@ async def main():
 
     try:
         async with sessionmaker() as db:
-            rotated = await rotate_keys(
-                db=db,
-                master_key_hex=settings.master_encryption_key
-            )
+            rotated = await rotate_keys(db=db, master_key_hex=settings.master_encryption_key)
             if rotated:
                 print(f"[+] Successfully rotated {len(rotated)} key(s):")
                 for key in rotated:
