@@ -350,6 +350,8 @@ class OAuthService:
         refresh_token_str = await token_service.generate_refresh_token(
             client_id=client.id,
             user_id=user_uuid,
+            scope=scope_str,
+            sub=user_id,
         )
 
         return {
@@ -392,7 +394,7 @@ class OAuthService:
     async def _process_refresh_token_grant(
         self,
         client: Client,
-        token_service,
+        token_service: TokenService,
         refresh_token: str | None,
         scope: str | None,
     ) -> dict:
@@ -450,6 +452,8 @@ class OAuthService:
             client_id=client.id,
             user_id=token_record.user_id,
             parent_family_id=token_record.parent_family_id,
+            scope=token_record.scope,
+            sub=token_record.sub,
         )
 
         return {

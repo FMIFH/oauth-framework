@@ -318,6 +318,12 @@ async def test_exchange_token_auth_code_success(mock_client_repo, service):
     assert result["refresh_token"] == "refresh-token-123"
     assert result["expires_in"] == 3600
     assert result["scope"] == "openid"
+    mock_token_service.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=uuid.UUID(payload["user_id"]),
+        scope="openid",
+        sub=payload["user_id"],
+    )
 
 
 @pytest.mark.asyncio
@@ -1343,6 +1349,8 @@ async def test_process_refresh_token_grant_success(service):
     mock_token_record.is_revoked = False
     mock_token_record.parent_family_id = uuid.uuid4()
     mock_token_record.id = uuid.uuid4()
+    mock_token_record.scope = "read write"
+    mock_token_record.sub = "user-123"
 
     mock_token_srv = AsyncMock()
     mock_token_srv.get_refresh_token.return_value = mock_token_record
@@ -1358,6 +1366,13 @@ async def test_process_refresh_token_grant_success(service):
     assert res["expires_in"] == 3600
     assert res["scope"] == "read"
     mock_token_srv.revoke_refresh_token.assert_called_once_with(mock_token_record.id)
+    mock_token_srv.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=mock_token_record.user_id,
+        parent_family_id=mock_token_record.parent_family_id,
+        scope="read write",
+        sub="user-123",
+    )
 
 
 @pytest.mark.asyncio
@@ -1567,6 +1582,8 @@ async def test_exchange_token_refresh_token_success(mock_client_repo, service):
     mock_token_record.is_revoked = False
     mock_token_record.parent_family_id = uuid.uuid4()
     mock_token_record.id = uuid.uuid4()
+    mock_token_record.scope = "read write"
+    mock_token_record.sub = "user-abc"
 
     mock_token_srv = AsyncMock()
     mock_token_srv.get_refresh_token.return_value = mock_token_record
@@ -1585,3 +1602,10 @@ async def test_exchange_token_refresh_token_success(mock_client_repo, service):
     # Assert
     assert res["access_token"] == "new-access"
     assert res["refresh_token"] == "new-refresh"
+    mock_token_srv.generate_refresh_token.assert_called_once_with(
+        client_id=client_id,
+        user_id=mock_token_record.user_id,
+        parent_family_id=mock_token_record.parent_family_id,
+        scope="read write",
+        sub="user-abc",
+    )
