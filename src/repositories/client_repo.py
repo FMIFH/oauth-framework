@@ -21,6 +21,7 @@ class ClientRepository:
         redirect_uris: str | list[str],
         grant_types: str | list[str],
         scope: str | list[str],
+        is_resource_server: bool = False,
     ) -> Client:
         """Create a new OAuth client in the database."""
         serialized_redirect_uris = (
@@ -35,6 +36,7 @@ class ClientRepository:
             redirect_uris=serialized_redirect_uris,
             grant_types=serialized_grant_types,
             scope=serialized_scope,
+            is_resource_server=is_resource_server,
         )
         self.db.add(client)
         await self.db.commit()

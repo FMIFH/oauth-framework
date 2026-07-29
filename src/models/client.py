@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.models.base import Base
@@ -16,6 +16,9 @@ class Client(Base):
     redirect_uris: Mapped[str] = mapped_column(Text, nullable=False)  # JSON-serialized list
     grant_types: Mapped[str] = mapped_column(String(255), nullable=False)  # Comma-separated
     scope: Mapped[str] = mapped_column(Text, nullable=False)  # Space-separated
+    is_resource_server: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False, server_default="false"
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
