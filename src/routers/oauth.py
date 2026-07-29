@@ -10,19 +10,6 @@ from src.services.token_service import TokenService, get_token_service
 
 router = APIRouter(prefix="/oauth", tags=["oauth"])
 
-async def get_authenticated_client(
-    request: Request,
-    client_id: str | None = Form(None),
-    client_secret: str | None = Form(None),
-    oauth_service: OAuthService = Depends(get_oauth_service),
-) -> Client:
-    """Dependency to extract client credentials from Basic Auth header or Form parameters and authenticate."""
-    auth_header = request.headers.get("Authorization")
-    return await oauth_service._authenticate_client_credentials(
-        auth_header=auth_header,
-        client_id=client_id,
-        client_secret=client_secret,
-    )
 
 async def get_authenticated_client(
     request: Request,
@@ -101,22 +88,35 @@ async def jwks_endpoints(session=Depends(get_db)):
 
 @router.post("/revoke")
 async def revoke(
-    request: Request,
     token: str = Form(...),
-    client_id: str | None = Form(None),
-    client_secret: str | None = Form(None),
     token_type_hint: str | None = Form(None),
+    client: Client = Depends(get_authenticated_client),
     oauth_service: OAuthService = Depends(get_oauth_service),
     token_service: TokenService = Depends(get_token_service),
     key_service: KeyService = Depends(get_key_service),
 ):
-    auth_header = request.headers.get("Authorization")
     return await oauth_service.revoke_token(
         token=token,
         token_type_hint=token_type_hint,
-        auth_header=auth_header,
-        client_id=client_id,
-        client_secret=client_secret,
+        client=client,
+        token_service=token_service,
+        key_service=key_service,
+    )
+
+
+@router.post("/introspect")
+async def introspect(
+    token: str = Form(...),
+    token_type_hint: str | None = Form(None),
+    client: Client = Depends(get_authenticated_client),
+    oauth_service: OAuthService = Depends(get_oauth_service),
+    token_service: TokenService = Depends(get_token_service),
+    key_service: KeyService = Depends(get_key_service),
+):
+    return await oauth_service.introspect_token(
+        token=token,
+        token_type_hint=token_type_hint,
+        requesting_client=client,
         token_service=token_service,
         key_service=key_service,
     )
